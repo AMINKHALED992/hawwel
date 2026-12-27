@@ -9,6 +9,9 @@
 <meta property="og:title" content="حوّل — تحويل الملفات على جهازك">
 <meta property="og:description" content="تحويل PDF ووورد وبوربوينت وإكسل والصور في المتصفح. مفيش رفع، مفيش تسجيل.">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="حوّل">
 <link rel="stylesheet" href="assets/css/style.css">
 </head>
 <body>
@@ -67,6 +70,37 @@
         <span class="choice-arrow" aria-hidden="true">←</span>
       </button>
     </div>
+
+    <section class="block" id="tools-block">
+      <h2>أدوات PDF</h2>
+      <div class="tool-grid">
+        <button class="tool" type="button" data-tool="merge">
+          <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3h8a2 2 0 0 1 2 2v6"/><path d="M6 21h8a2 2 0 0 0 2-2v-6"/><path d="M4 8v5a2 2 0 0 0 2 2h5"/><path d="M15 13h5m0 0-2.5-2.5M20 13l-2.5 2.5"/></svg></span>
+          <span class="tool-body"><b>ضم ملفات PDF</b><small>أكتر من ملف في ملف واحد، بترتيب تختاره</small></span>
+        </button>
+        <button class="tool" type="button" data-tool="compress">
+          <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6m0 0 3-3m-3 3L9 6"/><path d="M12 21v-6m0 0 3 3m-3-3-3 3"/><path d="M4 12h16"/></svg></span>
+          <span class="tool-body"><b>تصغير حجم PDF</b><small>مع مقارنة الحجم قبل وبعد</small></span>
+        </button>
+        <button class="tool" type="button" data-tool="split">
+          <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v6"/><path d="M12 9 6 15v6"/><path d="M12 9l6 6v6"/></svg></span>
+          <span class="tool-body"><b>تقسيم PDF</b><small>نطاق صفحات أو كل صفحة لوحدها</small></span>
+        </button>
+        <button class="tool" type="button" data-tool="extract">
+          <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m4 17 4.5-4.5 3 3L15 12l5 5"/></svg></span>
+          <span class="tool-body"><b>استخراج الصور</b><small>الصور المدمجة جوه الـ PDF</small></span>
+        </button>
+        <button class="tool" type="button" data-tool="sign">
+          <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 17c3 0 4-9 7-9s2 7 4 7 2-3 3-3 2 2 4 2"/><path d="M3 21h18"/></svg></span>
+          <span class="tool-body"><b>توقيع أو ختم</b><small>توقيعك أو نص، في المكان اللي تحدده</small></span>
+        </button>
+        <button class="tool" type="button" data-tool="ocr">
+          <span class="tool-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V6a2 2 0 0 1 2-2h2"/><path d="M16 4h2a2 2 0 0 1 2 2v2"/><path d="M20 16v2a2 2 0 0 1-2 2h-2"/><path d="M8 20H6a2 2 0 0 1-2-2v-2"/><path d="M8 9h8M8 13h5"/></svg></span>
+          <span class="tool-body"><b>صورة أو PDF إلى نص</b><small>تعرف على العربي والإنجليزي (OCR)</small></span>
+        </button>
+      </div>
+      <p class="fineprint">كل الأدوات دي بتشتغل على جهازك برضه — مفيش ملف بيترفع.</p>
+    </section>
 
     <section class="block">
       <h2>بيشتغل إزاي؟</h2>
@@ -151,5 +185,12 @@
 
 <script src="assets/js/engine.js"></script>
 <script src="assets/js/app.js"></script>
+<script>
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", function () {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  });
+}
+</script>
 </body>
 </html>

@@ -14,7 +14,8 @@
     mammoth: 'vendor/mammoth.browser.min.js',
     html2canvas: 'vendor/html2canvas.min.js',
     marked: 'vendor/marked.min.js',
-    xlsx: 'vendor/xlsx.full.min.js'
+    xlsx: 'vendor/xlsx.full.min.js',
+    tesseract: 'vendor/tesseract.min.js'
   };
   var loading = {};
 
@@ -1282,6 +1283,375 @@
     }];
   }
 
+  /* ============================================================
+     PDF tools: merge, compress, split, extract images, sign, OCR
+     ============================================================ */
+
+  function friendlyPdfError(e) {
+    var m = (e && e.message) || '';
+    if (/encrypt|password/i.test(m)) return new Error('pdf-password');
+    return e;
+  }
+
+  async function loadPdfDoc(file) {
+    await need('pdflib');
+    try {
+      return await global.PDFLib.PDFDocument.load(await file.arrayBuffer(), { ignoreEncryption: true });
+    } catch (e) {
+      throw friendlyPdfError(e);
+    }
+  }
+
+  async function mergePdfs(files, opts, report) {
+    await need('pdflib');
+    report = report || function () {};
+    var out = await global.PDFLib.PDFDocument.create();
+    out.setProducer('Hawwel');
+    out.setCreator('Hawwel');
+    for (var i = 0; i < files.length; i++) {
+      report(i, files.length, 'ملف ' + (i + 1) + ' من ' + files.length);
+      var src = await loadPdfDoc(files[i]);
+      var pages = await out.copyPages(src, src.getPageIndices());
+      pages.forEach(function (pg) { out.addPage(pg); });
+    }
+    var bytes = await out.save();
+    return [{ name: 'hawwel-merged.pdf', blob: new Blob([bytes], { type: 'application/pdf' }) }];
+  }
+
+  var COMPRESS_LEVELS = {
+    high: { scale: 2, q: 0.85 },
+    balanced: { scale: 1.5, q: 0.62 },
+    small: { scale: 1.1, q: 0.42 }
+  };
+
+  async function compressPdf(file, opts, report) {
+    await need('pdflib', 'pdfjs');
+    report = report || function () {};
+    var lv = COMPRESS_LEVELS[(opts && opts.level) || 'balanced'] || COMPRESS_LEVELS.balanced;
+    var pdf = await openPdf(file);
+    var doc = await global.PDFLib.PDFDocument.create();
+    doc.setProducer('Hawwel');
+    doc.setCreator('Hawwel');
+    for (var i = 1; i <= pdf.numPages; i++) {
+      report(i - 1, pdf.numPages, 'صفحة ' + i + ' من ' + pdf.numPages);
+      var r = await renderPdfPage(pdf, i, lv.scale);
+      var img = await doc.embedJpg(dataUrlToBytes(r.canvas.toDataURL('image/jpeg', lv.q)));
+      var pg = doc.addPage([r.w, r.h]);
+      pg.drawImage(img, { x: 0, y: 0, width: r.w, height: r.h });
+      r.canvas.width = r.canvas.height = 0;
+    }
+    var bytes = await doc.save();
+    var blob = new Blob([bytes], { type: 'application/pdf' });
+    return [{
+      name: baseName(file.name) + '-compressed.pdf',
+      blob: blob,
+      meta: { before: file.size, after: blob.size }
+    }];
+  }
+
+  function parseRanges(text, max) {
+    var groups = [];
+    String(text || '').split(',').forEach(function (part) {
+      part = part.trim();
+      if (!part) return;
+      var m = part.match(/^(\d+)\s*-\s*(\d+)$/);
+      if (m) {
+        var a = Math.max(1, Math.min(max, +m[1]));
+        var b = Math.max(1, Math.min(max, +m[2]));
+        if (a > b) { var t = a; a = b; b = t; }
+        var list = [];
+        for (var i = a; i <= b; i++) list.push(i);
+        groups.push(list);
+        return;
+      }
+      var n = +part;
+      if (n >= 1 && n <= max) groups.push([n]);
+    });
+    return groups;
+  }
+
+  async function splitPdf(file, opts, report) {
+    report = report || function () {};
+    var src = await loadPdfDoc(file);
+    var total = src.getPageCount();
+    var groups;
+    if ((opts && opts.mode) === 'each') {
+      groups = [];
+      for (var i = 1; i <= total; i++) groups.push([i]);
+    } else {
+      groups = parseRanges(opts && opts.range, total);
+      if (!groups.length) throw new Error('bad-range');
+    }
+    var out = [];
+    for (var g = 0; g < groups.length; g++) {
+      report(g, groups.length, 'جزء ' + (g + 1) + ' من ' + groups.length);
+      var doc = await global.PDFLib.PDFDocument.create();
+      var copied = await doc.copyPages(src, groups[g].map(function (n) { return n - 1; }));
+      copied.forEach(function (pg) { doc.addPage(pg); });
+      var bytes = await doc.save();
+      var label = groups[g].length === 1
+        ? String(groups[g][0])
+        : groups[g][0] + '-' + groups[g][groups[g].length - 1];
+      out.push({
+        name: baseName(file.name) + '-pages-' + label + '.pdf',
+        blob: new Blob([bytes], { type: 'application/pdf' })
+      });
+    }
+    return out;
+  }
+
+  function imageObjectToCanvas(obj) {
+    var w = obj.width || (obj.bitmap && obj.bitmap.width) || 0;
+    var h = obj.height || (obj.bitmap && obj.bitmap.height) || 0;
+    var canvas = document.createElement('canvas');
+    if (obj.bitmap && obj.bitmap.width) {
+      canvas.width = obj.bitmap.width;
+      canvas.height = obj.bitmap.height;
+      canvas.getContext('2d').drawImage(obj.bitmap, 0, 0);
+      return canvas;
+    }
+    if (!w || !h || !obj.data) return null;
+    canvas.width = w;
+    canvas.height = h;
+    var ctx = canvas.getContext('2d');
+    if (obj.data.length === w * h * 4) {
+      ctx.putImageData(new ImageData(new Uint8ClampedArray(obj.data), w, h), 0, 0);
+    } else if (obj.data.length === w * h * 3) {
+      var id = ctx.createImageData(w, h);
+      for (var i = 0, j = 0; i < w * h; i++, j += 3) {
+        id.data[i * 4] = obj.data[j];
+        id.data[i * 4 + 1] = obj.data[j + 1];
+        id.data[i * 4 + 2] = obj.data[j + 2];
+        id.data[i * 4 + 3] = 255;
+      }
+      ctx.putImageData(id, 0, 0);
+    } else {
+      return null;
+    }
+    return canvas;
+  }
+
+  async function extractPdfImages(file, opts, report) {
+    await need('pdfjs');
+    report = report || function () {};
+    var format = (opts && opts.format) === 'png' ? 'png' : 'jpg';
+    var pdf = await openPdf(file);
+    var seen = {};
+    var out = [];
+    var n = 0;
+    for (var i = 1; i <= pdf.numPages; i++) {
+      report(i - 1, pdf.numPages, 'صفحة ' + i + ' من ' + pdf.numPages);
+      var page = await pdf.getPage(i);
+      var ops = await page.getOperatorList();
+      var OPS = global.pdfjsLib.OPS;
+      for (var j = 0; j < ops.fnArray.length; j++) {
+        var fn = ops.fnArray[j];
+        if (fn !== OPS.paintImageXObject && fn !== OPS.paintJpegXObject) continue;
+        var id = ops.argsArray[j][0];
+        if (seen[id]) continue;
+        seen[id] = 1;
+        var obj = null;
+        try {
+          obj = await new Promise(function (resolve) {
+            try { page.objs.get(id, resolve); } catch (e) { resolve(null); }
+          });
+        } catch (e) { obj = null; }
+        if (!obj) continue;
+        var canvas = imageObjectToCanvas(obj);
+        if (!canvas || canvas.width < 16 || canvas.height < 16) continue;
+        n++;
+        var blob = await canvasToBlob(canvas, format === 'png' ? 'image/png' : 'image/jpeg',
+          format === 'png' ? undefined : 0.92);
+        out.push({
+          name: baseName(file.name) + '-img-' + (n < 10 ? '0' + n : n) + '.' + format,
+          blob: blob
+        });
+        canvas.width = canvas.height = 0;
+      }
+      page.cleanup();
+    }
+    if (!out.length) throw new Error('no-images');
+    return out;
+  }
+
+  async function signPdf(file, opts, report) {
+    await need('pdflib');
+    report = report || function () {};
+    report(0, 1, 'بنحضّر الصفحة');
+    var doc = await loadPdfDoc(file);
+    var pages = doc.getPages();
+    var idx = Math.max(0, Math.min(pages.length - 1, (opts.page || 1) - 1));
+    var page = pages[idx];
+    var pw = page.getWidth(), ph = page.getHeight();
+    var nx = Math.max(0, Math.min(1, opts.x)), ny = Math.max(0, Math.min(1, opts.y));
+    var nw = Math.max(0.02, Math.min(1 - nx, opts.w)), nh = Math.max(0.02, Math.min(1 - ny, opts.h));
+    var x = nx * pw, w = nw * pw, h = nh * ph, y = ph - (ny * ph) - h;
+    if (opts.kind === 'image' && opts.imageBytes) {
+      var png = await doc.embedPng(opts.imageBytes);
+      var ratio = png.width / png.height;
+      var boxRatio = w / h;
+      var dw = w, dh = h, dx = x, dy = y;
+      if (ratio > boxRatio) { dh = w / ratio; dy = y + (h - dh) / 2; }
+      else { dw = h * ratio; dx = x + (w - dw) / 2; }
+      page.drawImage(png, { x: dx, y: dy, width: dw, height: dh });
+    } else {
+      var text = (opts.text || '').trim();
+      if (!text) throw new Error('empty-signature');
+      var font = await doc.embedFont(opts.font === 'times' ? global.PDFLib.StandardFonts.TimesRoman
+        : global.PDFLib.StandardFonts.HelveticaOblique);
+      var size = h * 0.62;
+      var tw = font.widthOfTextAtSize(text, size);
+      if (tw > w) size = size * (w / tw);
+      page.drawText(text, {
+        x: x + (w - font.widthOfTextAtSize(text, size)) / 2,
+        y: y + (h - size * 0.72) / 2,
+        size: size,
+        font: font,
+        color: global.PDFLib.rgb(0.09, 0.16, 0.19)
+      });
+    }
+    var bytes = await doc.save();
+    return [{
+      name: baseName(file.name) + '-signed.pdf',
+      blob: new Blob([bytes], { type: 'application/pdf' })
+    }];
+  }
+
+
+  async function textToDocxBlob(text) {
+    await need('jszip');
+    var paras = String(text).split(/\r?\n/).map(function (line) {
+      var rtl = hasArabic(line);
+      var pPr = '<w:pPr>' + (rtl ? '<w:bidi/>' : '') + '</w:pPr>';
+      var rPr = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Arial"/><w:sz w:val="24"/>' +
+        (rtl ? '<w:rtl/>' : '') + '</w:rPr>';
+      return '<w:p>' + pPr + '<w:r>' + rPr + '<w:t xml:space="preserve">' + escapeHtml(line) + '</w:t></w:r></w:p>';
+    });
+    var docXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' +
+      paras.join('') +
+      '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
+      '<w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134"/></w:sectPr></w:body></w:document>';
+    var types = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/>' +
+      '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+      '</Types>';
+    var rels = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+      '</Relationships>';
+    var zip = new global.JSZip();
+    zip.file('[Content_Types].xml', types);
+    zip.file('_rels/.rels', rels);
+    zip.file('word/document.xml', docXml);
+    return await zip.generateAsync({
+      type: 'blob', compression: 'DEFLATE',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+    });
+  }
+
+  async function mediaFromOfficeZip(file, kind) {
+    await need('jszip');
+    var zip = await global.JSZip.loadAsync(await file.arrayBuffer());
+    var prefix = kind === 'docx' ? 'word/media/' : 'ppt/media/';
+    var names = Object.keys(zip.files).filter(function (n) {
+      return n.indexOf(prefix) === 0 && !zip.files[n].dir && /\.(png|jpe?g|gif|bmp|webp)$/i.test(n);
+    }).sort();
+    var out = [];
+    for (var i = 0; i < names.length; i++) {
+      var blob = await zip.files[names[i]].async('blob');
+      if (blob && blob.size > 2000) out.push(blob);
+    }
+    return out;
+  }
+
+  var ocrWorkerPromise = null;
+  var ocrLang = null;
+
+  async function ocrWorker(lang, onProgress) {
+    await need('tesseract');
+    var base = new URL('vendor/', document.baseURI).href;
+    if (ocrWorkerPromise && ocrLang === lang) return ocrWorkerPromise;
+    if (ocrWorkerPromise) {
+      try { var old = await ocrWorkerPromise; await old.terminate(); } catch (e) {}
+    }
+    ocrLang = lang;
+    ocrWorkerPromise = global.Tesseract.createWorker(lang.split('+'), 1, {
+      workerPath: base + 'tesseract.worker.min.js',
+      corePath: base,
+      langPath: base + 'tessdata',
+      gzip: true,
+      logger: function (m) {
+        if (onProgress && m.status) onProgress(m.status, m.progress || 0);
+      }
+    });
+    return ocrWorkerPromise;
+  }
+
+  async function ocrFile(file, opts, report) {
+    report = report || function () {};
+    var lang = (opts && opts.lang) || 'ara+eng';
+    var kind = detect(file).kind;
+    report(0, 1, 'بنحمّل محرك التعرف…');
+    var worker = await ocrWorker(lang, function (status, progress) {
+      if (status === 'loading tesseract core' || status === 'loading language traineddata') {
+        report(0, 1, 'بنحمّل محرك التعرف… ' + Math.round(progress * 100) + '%');
+      }
+    });
+    var images = [];
+    if (kind === 'pdf') {
+      var pdf = await openPdf(file);
+      for (var i = 1; i <= pdf.numPages; i++) {
+        report(i - 1, pdf.numPages, 'صفحة ' + i + ' من ' + pdf.numPages);
+        var r = await renderPdfPage(pdf, i, 2);
+        images.push(await canvasToBlob(r.canvas, 'image/png'));
+        r.canvas.width = r.canvas.height = 0;
+      }
+    } else if (kind === 'docx' || kind === 'pptx') {
+      report(0, 1, 'بندور على الصور جوه الملف');
+      images = await mediaFromOfficeZip(file, kind);
+      if (!images.length) throw new Error('no-images');
+    } else {
+      images.push(file);
+    }
+    var parts = [];
+    for (var k = 0; k < images.length; k++) {
+      report(k, images.length, 'بنقرا النص ' + (k + 1) + ' من ' + images.length);
+      var res = await worker.recognize(images[k]);
+      var txt = (res.data.text || '').replace(/\n{3,}/g, '\n\n').trim();
+      if (images.length > 1) parts.push('— صفحة ' + (k + 1) + ' —\n' + txt);
+      else parts.push(txt);
+    }
+    var text = parts.join('\n\n');
+    var files = [
+      { name: baseName(file.name) + '.txt', blob: new Blob(['\ufeff' + text], { type: 'text/plain;charset=utf-8' }) },
+      { name: baseName(file.name) + '.docx', blob: await textToDocxBlob(text) }
+    ];
+    files.text = text;
+    files.lang = lang;
+    return files;
+  }
+
+  async function pdfPagePreview(file, pageNum, maxWidth) {
+    await need('pdfjs');
+    var pdf = await openPdf(file);
+    var p = await pdf.getPage(pageNum);
+    var v1 = p.getViewport({ scale: 1 });
+    var scale = Math.min(2, (maxWidth || 700) / v1.width);
+    var r = await renderPdfPage(pdf, pageNum, scale);
+    var dataUrl = r.canvas.toDataURL('image/jpeg', 0.9);
+    r.canvas.width = r.canvas.height = 0;
+    return { dataUrl: dataUrl, w: v1.width, h: v1.height };
+  }
+
+  async function pdfPageCount(file) {
+    await need('pdfjs');
+    var pdf = await openPdf(file);
+    return pdf.numPages;
+  }
+
   global.Hawwel = {
     detect: detect,
     targetsFor: targetsFor,
@@ -1293,6 +1663,15 @@
       return convert(files[0], target, opts, report);
     },
     zipFiles: zipFiles,
+    mergePdfs: mergePdfs,
+    compressPdf: compressPdf,
+    splitPdf: splitPdf,
+    extractPdfImages: extractPdfImages,
+    signPdf: signPdf,
+    ocrFile: ocrFile,
+    parseRanges: parseRanges,
+    pdfPagePreview: pdfPagePreview,
+    pdfPageCount: pdfPageCount,
     _dbg: { buildSlideHtml: buildSlideHtml, parseRels: parseRels, xmlFromZip: xmlFromZip },
     baseName: baseName
   };

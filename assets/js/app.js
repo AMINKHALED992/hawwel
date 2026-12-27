@@ -7,7 +7,8 @@
   var $ = function (id) { return document.getElementById(id); };
 
   var S = {
-    mode: null,        /* 'file' | 'images' */
+    mode: null,
+    tool: null,        /* 'file' | 'images' */
     items: [],         /* {id, file, det, status, error, thumb} */
     target: null,
     quality: 0.9,
@@ -48,6 +49,11 @@
     if (m === 'unsupported') return 'التحويل ده مش متاح للنوع ده.';
     if (m === 'canvas-empty') return 'حصلت مشكلة في قراءة الملف. جرّب ملف تاني.';
     if (m === 'image-decode') return 'الصورة مش مقروءة. جرّب صورة تانية.';
+    if (m === 'pdf-password') return 'الملف محمي بكلمة سر. شيل الحماية الأول وجرّب تاني.';
+    if (m === 'no-images') return 'مفيش صور مدمجة في الملف ده — لو الصفحات ممسوحة ضوئيًا جرّب أداة تحويل الصورة لنص.';
+    if (m === 'bad-range') return 'أرقام الصفحات مش مفهومة. اكتبها زي: 1-3 أو 2,4,6.';
+    if (m === 'empty-signature') return 'اكتب نص التوقيع الأول.';
+    if (m === 'lib:tesseract') return 'محرك التعرف مش قادر يحمّل. اتأكد إن النت شغال وجرّب تاني.';
     return 'حصلت مشكلة أثناء التحويل. جرّب ملف تاني، ولو المشكلة فضلت جرّب متصفح تاني.';
   }
 
@@ -67,6 +73,7 @@
   /* ---------------- navigation ---------------- */
   function goHome() {
     if (S.busy) return;
+    S.tool = null;
     reset();
     el['screen-home'].hidden = false;
     el['screen-work'].hidden = true;
@@ -76,6 +83,7 @@
 
   function setMode(mode) {
     S.mode = mode;
+    S.tool = null;
     reset();
     el['screen-home'].hidden = true;
     el['screen-work'].hidden = false;
@@ -140,6 +148,7 @@
       });
     });
 
+    if (S.tool === 'sign') S.sign = null;
     if (rejected.length) {
       el['error-text'].textContent = rejected.length === 1
         ? 'الملف «' + rejected[0] + '» نوعه مش مدعوم.'
@@ -232,6 +241,7 @@
 
   /* ---------------- targets & options ---------------- */
   function renderTargets() {
+    if (S.tool) return renderToolPanel();
     var box = el['target-list'];
     box.innerHTML = '';
     if (!S.items.length) { el['target-panel'].hidden = true; return; }
@@ -369,6 +379,7 @@
 
   async function runConvert() {
     if (S.busy || !S.items.length) return;
+    if (S.tool) return runTool();
     var def = targetDef();
     if (!def) return;
     S.busy = true;
@@ -426,8 +437,55 @@
     card.className = 'result-card';
     var head = document.createElement('div');
     head.className = 'result-head';
-    head.innerHTML = '<span class="tick" aria-hidden="true">✓</span><b>خلص التحويل</b>';
+    head.innerHTML = '<span class="tick" aria-hidden="true">✓</span><b>' +
+      (files.text ? 'النص جاهز' : 'خلص التحويل') + '</b>';
     card.appendChild(head);
+
+    if (files.text) {
+      var wrap = document.createElement('div');
+      wrap.className = 'ocr-out';
+      var headRow = document.createElement('div');
+      headRow.className = 'ocr-head';
+      var ttl = document.createElement('b');
+      ttl.textContent = 'النص المستخرج';
+      var langMap = { 'ara+eng': 'عربي + إنجليزي', 'ara': 'عربي', 'eng': 'إنجليزي' };
+      var langChip = document.createElement('span');
+      langChip.className = 'chip';
+      langChip.textContent = 'اللغة: ' + (langMap[files.lang] || files.lang || '—');
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'secondary';
+      copyBtn.textContent = 'انسخ النص';
+      copyBtn.addEventListener('click', function () {
+        var done = function (ok) {
+          copyBtn.textContent = ok ? 'اتنسخ ✓' : 'مقدرناش ننسخ';
+          setTimeout(function () { copyBtn.textContent = 'انسخ النص'; }, 2200);
+        };
+        function fallback() {
+          var ta = wrap.querySelector('textarea');
+          ta.focus();
+          ta.select();
+          var ok = false;
+          try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+          done(ok);
+        }
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(files.text).then(function () { done(true); })
+            .catch(function () { fallback(); });
+        } else fallback();
+      });
+      headRow.appendChild(ttl);
+      headRow.appendChild(langChip);
+      headRow.appendChild(copyBtn);
+      var ta = document.createElement('textarea');
+      ta.className = 'ocr-text';
+      ta.readOnly = true;
+      ta.value = files.text || '(مفيش نص اتقرا من الملف)';
+      ta.rows = Math.min(16, Math.max(6, Math.ceil((files.text || '').length / 55)));
+      wrap.appendChild(headRow);
+      wrap.appendChild(ta);
+      card.appendChild(wrap);
+    }
 
     var listEl = document.createElement('div');
     listEl.className = 'dl-list';
@@ -454,6 +512,17 @@
       listEl.appendChild(row);
     });
     card.appendChild(listEl);
+
+    if (files[0] && files[0].meta && files[0].meta.before) {
+      var mt = files[0].meta;
+      var line = document.createElement('p');
+      line.className = 'fineprint';
+      var saved = Math.round((1 - mt.after / mt.before) * 100);
+      line.textContent = saved > 0
+        ? 'قبل: ' + fmtSize(mt.before) + ' — بعد: ' + fmtSize(mt.after) + ' (أصغر بـ ' + saved + '%)'
+        : 'قبل: ' + fmtSize(mt.before) + ' — بعد: ' + fmtSize(mt.after) + '. الملف الأصلي كان أصغر، فالأحسن تفضل على نسختك.';
+      card.appendChild(line);
+    }
 
     var actions = document.createElement('div');
     actions.className = 'result-actions';
@@ -519,6 +588,9 @@
     Array.prototype.forEach.call(document.querySelectorAll('[data-go="home"]'), function (b) {
       b.addEventListener('click', goHome);
     });
+    Array.prototype.forEach.call(document.querySelectorAll('[data-tool]'), function (b) {
+      b.addEventListener('click', function () { setTool(b.getAttribute('data-tool')); });
+    });
 
     var dz = el['dropzone'];
     dz.addEventListener('click', function () { if (!S.busy) el['file-input'].click(); });
@@ -551,6 +623,400 @@
       reset();
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
+  }
+
+
+  /* ============================================================
+     PDF tools (merge / compress / split / extract / sign / OCR)
+     ============================================================ */
+  var TOOLS = {
+    merge: {
+      title: 'ضم ملفات PDF',
+      sub: 'اختار ملفين PDF أو أكتر، رتّبهم بالأسهم، وطلّع ملف واحد.',
+      accept: '.pdf', multiple: true, cta: 'اضم الملفات',
+      note: 'الملفات بتتضم بترتيبها في القائمة فوق.'
+    },
+    compress: {
+      title: 'تصغير حجم PDF',
+      sub: 'بنعيد بناء كل صفحة بجودة أقل، وبنوريك الحجم قبل وبعد.',
+      accept: '.pdf', multiple: false, cta: 'صغّر الملف',
+      warn: true,
+      note: 'الطريقة: كل صفحة بتتحول صورة JPEG بجودة أقل، فالنص جوه الملف مش هيبقى قابل للتحديد أو البحث. ولو الملف أصلاً مضغوط كويس، الحجم ممكن يزيد بدل ما يقل — الحجمين هيظهروا لك قبل التنزيل.'
+    },
+    split: {
+      title: 'تقسيم PDF',
+      sub: 'طلع نطاق صفحات في ملف، أو كل صفحة لوحدها.',
+      accept: '.pdf', multiple: false, cta: 'قسّم الملف'
+    },
+    extract: {
+      title: 'استخراج صور من PDF',
+      sub: 'هنجيب الصور المدمجة جوه الملف بحجمها الأصلي.',
+      accept: '.pdf', multiple: false, cta: 'استخرج الصور'
+    },
+    sign: {
+      title: 'توقيع أو ختم PDF',
+      sub: 'اسحب التوقيع لمكانه، وكبّره من الزاوية.',
+      accept: '.pdf', multiple: false, cta: 'حط التوقيع وحمّل',
+      warn: true,
+      note: 'التوقيع بيتحط كصورة أو نص فوق الصفحة، ومش توقيع رقمي موثّق بشهادة. لو محتاج توقيع معتمد قانونيًا، ده مش هو.'
+    },
+    ocr: {
+      title: 'صورة أو PDF إلى نص',
+      sub: 'من صورة، أو PDF، أو الصور اللي جوه وورد وبوربوينت — والنص يطلع قابل للتحديد والنسخ.',
+      accept: '.pdf,.jpg,.jpeg,.png,.webp,.docx,.pptx', multiple: false, cta: 'استخرج النص',
+      warn: true,
+      note: 'أول استخدام بيحمّل محرك التعرف (حوالي 7 ميجا) على جهازك مرة واحدة ويفضل محفوظ بعد كده. الصور الواضحة والمستندات المسطحة أدق بكتير من الخط اليدوي والصور المايلة، والأرقام والرموز ممكن تتقرا غلط.'
+    }
+  };
+
+  function setTool(id) {
+    var t = TOOLS[id];
+    if (!t) return;
+    S.mode = 'file';
+    S.tool = id;
+    S.sign = null;
+    reset();
+    el['screen-home'].hidden = true;
+    el['screen-work'].hidden = false;
+    el['work-title'].textContent = t.title;
+    el['work-sub'].textContent = t.sub;
+    el['dz-title'].textContent = t.multiple ? 'اسحب الملفات هنا' : 'اسحب الملف هنا';
+    el['dz-hint'].textContent = 'أو اضغط لاختيار من جهازك';
+    el['dz-types'].textContent = t.accept.replace(/\./g, '').toUpperCase().replace(/,/g, ' · ');
+    el['file-input'].setAttribute('accept', t.accept);
+    el['file-input'].multiple = !!t.multiple;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function renderToolPanel() {
+    var t = TOOLS[S.tool];
+    if (!t) return;
+    el['target-panel'].hidden = false;
+    el['target-heading'].textContent = 'إعدادات الأداة';
+    el['target-list'].innerHTML = '';
+    el['convert-btn'].textContent = t.cta;
+    if (t.warn) {
+      el['notice-text'].textContent = t.note;
+      el['notice'].hidden = false;
+    } else {
+      el['notice'].hidden = true;
+    }
+    renderToolControls(t);
+  }
+
+  function seg(box, label, options, current, onChange, after) {
+    var row = document.createElement('div');
+    row.className = 'opt-row';
+    var lab = document.createElement('span');
+    lab.className = 'opt-label';
+    lab.textContent = label;
+    row.appendChild(lab);
+    box.appendChild(row);
+    var wrap = document.createElement('div');
+    wrap.className = 'seg';
+    options.forEach(function (o) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = o[1];
+      b.setAttribute('aria-pressed', current === o[0] ? 'true' : 'false');
+      b.addEventListener('click', function () {
+        onChange(o[0]);
+        Array.prototype.forEach.call(wrap.children, function (c) { c.setAttribute('aria-pressed', 'false'); });
+        b.setAttribute('aria-pressed', 'true');
+        if (after) after(o[0]);
+      });
+      wrap.appendChild(b);
+    });
+    box.appendChild(wrap);
+    if (after) after(current, true);
+    return wrap;
+  }
+
+  function renderToolControls(t) {
+    var box = el['options'];
+    box.innerHTML = '';
+    box.hidden = false;
+
+    if (S.tool === 'merge') {
+      var p = document.createElement('p');
+      p.className = 'fineprint';
+      p.textContent = S.items.length < 2
+        ? 'محتاج ملفين على الأقل. اختار ملفات تانية من فوق، ورتّبهم بالأسهم.'
+        : 'ترتيب الملفات فوق هو ترتيب الصفحات في الملف الناتج.';
+      box.appendChild(p);
+      return;
+    }
+
+    if (S.tool === 'compress') {
+      seg(box, 'الجودة', [['high', 'عالية'], ['balanced', 'متوسطة'], ['small', 'أصغر حجم']],
+        S.compressLevel || 'balanced', function (v) { S.compressLevel = v; });
+      return;
+    }
+
+    if (S.tool === 'split') {
+      seg(box, 'الطريقة', [['range', 'نطاق صفحات'], ['each', 'كل صفحة لوحدها']],
+        S.splitMode || 'range', function (v) { S.splitMode = v; renderToolControls(t); });
+      if ((S.splitMode || 'range') === 'range') {
+        var row = document.createElement('div');
+        row.className = 'opt-row';
+        row.style.marginTop = '10px';
+        var lab = document.createElement('span');
+        lab.className = 'opt-label';
+        lab.textContent = 'الصفحات';
+        var inp = document.createElement('input');
+        inp.type = 'text';
+        inp.value = S.splitRange || '1-3';
+        inp.placeholder = '1-3,5,8-10';
+        inp.style.cssText = 'flex:1;min-width:140px;font-family:inherit;font-size:14px;padding:8px 10px;border:1px solid var(--line-strong);border-radius:9px;text-align:center;direction:ltr';
+        inp.addEventListener('input', function () { S.splitRange = inp.value; });
+        row.appendChild(lab);
+        row.appendChild(inp);
+        box.appendChild(row);
+        var hint = document.createElement('p');
+        hint.className = 'fineprint';
+        hint.textContent = 'اكتب أرقام الصفحات: 3، أو 1-5، أو 1-3,7,9-12. كل جزء بين فاصلة بيتحول ملف لوحده.';
+        box.appendChild(hint);
+      }
+      return;
+    }
+
+    if (S.tool === 'extract') {
+      seg(box, 'صيغة الصور', [['jpg', 'JPG'], ['png', 'PNG']],
+        S.extractFormat || 'jpg', function (v) { S.extractFormat = v; });
+      return;
+    }
+
+    if (S.tool === 'ocr') {
+      seg(box, 'اللغة', [['ara+eng', 'عربي + إنجليزي'], ['ara', 'عربي'], ['eng', 'إنجليزي']],
+        S.ocrLang || 'ara+eng', function (v) { S.ocrLang = v; });
+      return;
+    }
+
+    if (S.tool === 'sign') {
+      signControls(box);
+      return;
+    }
+  }
+
+
+  function signControls(box) {
+    var file = S.items[0].file;
+    if (!S.sign) {
+      S.sign = { page: 1, pages: 1, kind: 'text', text: '', img: null, imgUrl: null,
+        rect: { x: 0.58, y: 0.78, w: 0.34, h: 0.1 } };
+    }
+    var st = S.sign;
+
+    var stage = document.createElement('div');
+    stage.className = 'sign-stage';
+    var pageImg = document.createElement('img');
+    pageImg.alt = 'معاينة الصفحة';
+    var boxEl = document.createElement('div');
+    boxEl.className = 'sign-box';
+    var content = document.createElement('div');
+    content.style.cssText = 'width:100%;height:100%;display:flex;align-items:center;justify-content:center;overflow:hidden';
+    var handle = document.createElement('span');
+    handle.className = 'sign-handle';
+    boxEl.appendChild(content);
+    boxEl.appendChild(handle);
+    stage.appendChild(pageImg);
+    stage.appendChild(boxEl);
+    box.appendChild(stage);
+
+    var nav = document.createElement('div');
+    nav.className = 'page-nav';
+    nav.style.marginBottom = '10px';
+    var prev = document.createElement('button');
+    prev.type = 'button'; prev.className = 'icon-btn'; prev.textContent = '‹'; prev.title = 'الصفحة السابقة';
+    var pageLbl = document.createElement('span');
+    pageLbl.textContent = 'صفحة 1';
+    var next = document.createElement('button');
+    next.type = 'button'; next.className = 'icon-btn'; next.textContent = '›'; next.title = 'الصفحة التالية';
+    nav.appendChild(prev); nav.appendChild(pageLbl); nav.appendChild(next);
+    box.appendChild(nav);
+
+    var kindRow = document.createElement('div');
+    kindRow.className = 'seg';
+    [['text', 'نص'], ['image', 'صورة توقيع']].forEach(function (o) {
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.textContent = o[1];
+      b.setAttribute('aria-pressed', st.kind === o[0] ? 'true' : 'false');
+      b.addEventListener('click', function () {
+        st.kind = o[0];
+        Array.prototype.forEach.call(kindRow.children, function (c) { c.setAttribute('aria-pressed', 'false'); });
+        b.setAttribute('aria-pressed', 'true');
+        paint();
+      });
+      kindRow.appendChild(b);
+    });
+    box.appendChild(kindRow);
+
+    var textInp = document.createElement('input');
+    textInp.type = 'text';
+    textInp.placeholder = 'اكتب اسمك أو نص الختم';
+    textInp.value = st.text || '';
+    textInp.style.cssText = 'width:100%;margin-top:10px;font-family:inherit;font-size:14px;padding:10px 12px;border:1px solid var(--line-strong);border-radius:10px';
+    textInp.addEventListener('input', function () { st.text = textInp.value; paint(); });
+    box.appendChild(textInp);
+
+    var fileInp = document.createElement('input');
+    fileInp.type = 'file';
+    fileInp.accept = 'image/png,image/jpeg';
+    fileInp.style.cssText = 'margin-top:10px;font-family:inherit;font-size:12.5px;display:none';
+    fileInp.addEventListener('change', function () {
+      var f = fileInp.files && fileInp.files[0];
+      if (!f) return;
+      f.arrayBuffer().then(function (buf) {
+        st.img = new Uint8Array(buf);
+        st.imgUrl = URL.createObjectURL(f);
+        paint();
+      });
+    });
+    box.appendChild(fileInp);
+
+    function paint() {
+      textInp.style.display = st.kind === 'text' ? 'block' : 'none';
+      fileInp.style.display = st.kind === 'image' ? 'block' : 'none';
+      content.innerHTML = '';
+      if (st.kind === 'image') {
+        if (st.imgUrl) {
+          var im = document.createElement('img');
+          im.src = st.imgUrl;
+          content.appendChild(im);
+        } else {
+          var ph = document.createElement('span');
+          ph.className = 'sig-text';
+          ph.style.color = '#8fa3a0';
+          ph.textContent = 'اختار صورة';
+          content.appendChild(ph);
+        }
+      } else {
+        var sp = document.createElement('span');
+        sp.className = 'sig-text';
+        sp.textContent = st.text || 'توقيعك';
+        if (!st.text) sp.style.color = '#8fa3a0';
+        content.appendChild(sp);
+      }
+    }
+    paint();
+
+    function applyRect() {
+      var W = stage.clientWidth, H = stage.clientHeight;
+      if (!W || !H) return;
+      boxEl.style.left = Math.round(st.rect.x * W) + 'px';
+      boxEl.style.top = Math.round(st.rect.y * H) + 'px';
+      boxEl.style.width = Math.round(st.rect.w * W) + 'px';
+      boxEl.style.height = Math.round(st.rect.h * H) + 'px';
+    }
+
+    var drag = null;
+    boxEl.addEventListener('pointerdown', function (e) {
+      if (e.target === handle) return;
+      drag = { mode: 'move', sx: e.clientX, sy: e.clientY, r: { x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h } };
+      try { boxEl.setPointerCapture(e.pointerId); } catch (err) {}
+      e.preventDefault();
+    });
+    handle.addEventListener('pointerdown', function (e) {
+      drag = { mode: 'resize', sx: e.clientX, sy: e.clientY, r: { x: st.rect.x, y: st.rect.y, w: st.rect.w, h: st.rect.h } };
+      try { handle.setPointerCapture(e.pointerId); } catch (err) {}
+      e.stopPropagation();
+      e.preventDefault();
+    });
+    boxEl.addEventListener('pointermove', function (e) {
+      if (!drag) return;
+      var W = stage.clientWidth, H = stage.clientHeight;
+      var dx = (e.clientX - drag.sx) / W, dy = (e.clientY - drag.sy) / H;
+      if (drag.mode === 'move') {
+        st.rect.x = Math.max(0, Math.min(1 - drag.r.w, drag.r.x + dx));
+        st.rect.y = Math.max(0, Math.min(1 - drag.r.h, drag.r.y + dy));
+      } else {
+        st.rect.w = Math.max(0.06, Math.min(1 - st.rect.x, drag.r.w + dx));
+        st.rect.h = Math.max(0.04, Math.min(1 - st.rect.y, drag.r.h + dy));
+      }
+      applyRect();
+    });
+    ['pointerup', 'pointercancel'].forEach(function (ev) {
+      boxEl.addEventListener(ev, function () { drag = null; });
+      handle.addEventListener(ev, function () { drag = null; });
+    });
+
+    function loadPage() {
+      pageLbl.textContent = 'صفحة ' + st.page + ' من ' + (st.pages || '…');
+      window.Hawwel.pdfPagePreview(file, st.page, 700).then(function (p) {
+        pageImg.src = p.dataUrl;
+      }).catch(function () {});
+    }
+    pageImg.onload = applyRect;
+    prev.addEventListener('click', function () { if (st.page > 1) { st.page--; loadPage(); } });
+    next.addEventListener('click', function () { if (st.page < (st.pages || 1)) { st.page++; loadPage(); } });
+
+    window.Hawwel.pdfPageCount(file).then(function (n) {
+      st.pages = n;
+      loadPage();
+    }).catch(function () { loadPage(); });
+  }
+
+  async function runTool() {
+    var t = TOOLS[S.tool];
+    if (!t) return;
+    var files = S.items.map(function (i) { return i.file; });
+    if (S.tool === 'merge' && files.length < 2) {
+      el['error-text'].textContent = 'محتاج ملفين PDF على الأقل عشان تضمهم.';
+      el['error'].hidden = false;
+      return;
+    }
+    var opts = {};
+    if (S.tool === 'compress') opts.level = S.compressLevel || 'balanced';
+    if (S.tool === 'split') { opts.mode = S.splitMode || 'range'; opts.range = S.splitRange || '1-3'; }
+    if (S.tool === 'extract') opts.format = S.extractFormat || 'jpg';
+    if (S.tool === 'ocr') opts.lang = S.ocrLang || 'ara+eng';
+    if (S.tool === 'sign') {
+      var st = S.sign || {};
+      var r = st.rect || { x: 0.58, y: 0.78, w: 0.34, h: 0.1 };
+      opts.page = st.page || 1;
+      opts.kind = st.kind || 'text';
+      opts.text = st.text || '';
+      opts.font = 'helvetica';
+      opts.imageBytes = st.img || null;
+      opts.x = r.x; opts.y = r.y; opts.w = r.w; opts.h = r.h;
+      if (opts.kind === 'image' && !opts.imageBytes) {
+        el['error-text'].textContent = 'اختار صورة التوقيع الأول، أو بدّل لنوع «نص».';
+        el['error'].hidden = false;
+        return;
+      }
+      if (opts.kind === 'text' && !opts.text.trim()) {
+        el['error-text'].textContent = 'اكتب نص التوقيع الأول.';
+        el['error'].hidden = false;
+        return;
+      }
+    }
+
+    S.busy = true;
+    el['convert-btn'].disabled = true;
+    el['result'].hidden = true;
+    el['error'].hidden = true;
+    el['progress'].hidden = false;
+    setProgress(0, 'بنبدأ…');
+    try {
+      var out;
+      var rep = reportFn(0, 1);
+      if (S.tool === 'merge') out = await window.Hawwel.mergePdfs(files, opts, rep);
+      else if (S.tool === 'compress') out = await window.Hawwel.compressPdf(files[0], opts, rep);
+      else if (S.tool === 'split') out = await window.Hawwel.splitPdf(files[0], opts, rep);
+      else if (S.tool === 'extract') out = await window.Hawwel.extractPdfImages(files[0], opts, rep);
+      else if (S.tool === 'sign') out = await window.Hawwel.signPdf(files[0], opts, rep);
+      else if (S.tool === 'ocr') out = await window.Hawwel.ocrFile(files[0], opts, rep);
+      if (!out || !out.length) throw new Error('none');
+      showResult(out);
+    } catch (e) {
+      el['progress'].hidden = true;
+      el['error-text'].textContent = errText(e);
+      el['error'].hidden = false;
+    } finally {
+      S.busy = false;
+      el['convert-btn'].disabled = false;
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);

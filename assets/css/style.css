@@ -303,3 +303,43 @@ input[type="range"]{width:100%;accent-color:var(--primary);margin-top:8px}
 .hw-page th{background:#f1f4f2;font-weight:700}
 .hw-page .hw-break{height:0;margin:0}
 .hw-page .xls-title{font-size:15px;margin:0 0 6px;padding-bottom:4px;border-bottom:1.5px solid #2b6f6b}
+
+/* ---------- PDF tools ---------- */
+.tool-grid{display:grid;gap:10px;grid-template-columns:1fr}
+.tool{
+  display:flex;align-items:center;gap:12px;text-align:start;font-family:inherit;color:inherit;cursor:pointer;
+  background:var(--surface);border:1px solid var(--line);border-radius:var(--radius-sm);padding:13px 14px;
+  transition:border-color .15s, transform .15s, box-shadow .15s;
+}
+.tool:hover{border-color:var(--line-strong);transform:translateY(-1px);box-shadow:0 6px 18px -12px rgba(18,42,42,.35)}
+.tool-icon{flex:0 0 auto;width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:var(--primary-soft);color:var(--primary-ink)}
+.tool-icon svg{width:20px;height:20px}
+.tool-body{display:flex;flex-direction:column;gap:2px;min-width:0}
+.tool-body b{font-size:14.5px}
+.tool-body small{font-size:12.5px;color:var(--muted);line-height:1.45}
+.fineprint{font-size:12.5px;color:var(--muted);margin:12px 0 0}
+
+/* ---------- sign stage ---------- */
+.sign-stage{position:relative;margin:0 auto 12px;background:#fff;border:1px solid var(--line);border-radius:10px;overflow:hidden;max-width:100%;user-select:none;touch-action:none}
+.sign-stage img{display:block;width:100%;height:auto;pointer-events:none}
+.sign-box{
+  position:absolute;border:1.5px dashed var(--primary);background:rgba(43,111,107,.06);
+  cursor:move;display:flex;align-items:center;justify-content:center;overflow:hidden;
+}
+.sign-box .sig-text{font-size:15px;color:#0d2b2b;padding:0 6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sign-box img{max-width:100%;max-height:100%;object-fit:contain;width:auto;height:auto}
+.sign-handle{position:absolute;inset-inline-end:-6px;inset-block-end:-6px;width:16px;height:16px;border-radius:4px;background:var(--primary);cursor:nwse-resize;border:2px solid #fff}
+.sign-tools{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px}
+.sign-tools input[type="text"]{flex:1;min-width:160px;font-family:inherit;font-size:14px;padding:9px 12px;border:1px solid var(--line-strong);border-radius:10px;background:#fff}
+.sign-tools input[type="file"]{font-family:inherit;font-size:12.5px}
+.page-nav{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--ink-2)}
+
+/* ---------- OCR result ---------- */
+.ocr-out{margin:4px 0 12px}
+.ocr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.ocr-head b{font-size:14px}
+.ocr-text{
+  width:100%;box-sizing:border-box;font-family:inherit;font-size:14px;line-height:1.7;
+  padding:12px 14px;border:1px solid #d9e9e3;border-radius:12px;background:#fff;color:var(--ink);
+  resize:vertical;direction:rtl;
+}
