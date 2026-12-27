@@ -138,7 +138,8 @@
       var det = window.Hawwel.detect(f);
       if (det.kind === 'unknown') { rejected.push(f.name); return; }
       if (S.mode === 'images' && det.kind !== 'image') { rejected.push(f.name); return; }
-      if (S.mode === 'file') {
+      var multiMode = S.mode === 'images' || (S.tool && TOOLS[S.tool] && TOOLS[S.tool].multiple);
+      if (!multiMode) {
         S.items = [];
         clearUrls();
       }
